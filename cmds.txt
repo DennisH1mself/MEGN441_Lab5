@@ -1,0 +1,25 @@
+ - Start the image receiver on the Mac
+python3 server/server.py
+
+ - Deploy and connect from a second Mac terminal
+./deploy.sh && ./connect.sh
+
+ - Run one cycle on the robot
+ros2 launch rosbot_pick_place pick_place_launch.py
+
+- Connections:
+ssh ubuntu@192.168.55.1
+mkdir l5drd_ws
+cd ~/l5drd_ws
+source install/setup.zsh
+
+ - Create local SSH key
+ssh-keygen -t ed25519 -f ~/.ssh/rosbot
+ - Install public key on robot: 
+ssh-copy-id -i ~/.ssh/rosbot.pub ubuntu@192.168.55.1
+ssh-copy-id -i ~/.ssh/id_ed25519.pub ubuntu@192.168.55.1
+
+ros2 launch rosbot sensors_launch.py
+
+ - Arm Setup and Control:
+ros2 launch rosbot_arm arm_launch.py

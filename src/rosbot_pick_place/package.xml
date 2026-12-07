@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rosbot_pick_place</name>
+  <version>0.0.0</version>
+  <description>Photograph, upload, and move an object with the robot arm.</description>
+  <maintainer email="JetAuto@example.com">ubuntu</maintainer>
+  <license>NOASSERTION</license>
+
+  <exec_depend>action_msgs</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>orbbec_camera</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>rosbot</exec_depend>
+  <exec_depend>rosbot_arm</exec_depend>
+  <exec_depend>rosbot_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
