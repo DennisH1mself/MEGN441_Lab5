@@ -1,12 +1,48 @@
+import json
 import re
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+if __package__:
+    from .image_annotations import annotate_jpeg
+    from .trash_detect import DetectionError, InvalidImage, detect_trash
+else:
+    from image_annotations import annotate_jpeg
+    from trash_detect import DetectionError, InvalidImage, detect_trash
 
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 MAX_IMAGE_SIZE = 20 * 1024 * 1024
 PORT = 8000
+
+
+@lru_cache(maxsize=1)
+def analyze_capture(capture_id, image, reach_polygon):
+    # A retry of the same capture can reuse the latest successful analysis.
+    return detect_trash(image, [list(point) for point in reach_polygon] or None)
+
+
+def read_reach_polygon(header):
+    if header is None:
+        return ()
+    if len(header) > 1024:
+        raise ValueError('Image reach polygon is too large')
+    polygon = json.loads(header)
+    if (not isinstance(polygon, list) or not 3 <= len(polygon) <= 20
+            or any(not isinstance(point, list) or len(point) != 2
+                   or any(type(value) is not int or not 0 <= value <= 65535 for value in point)
+                   for point in polygon)):
+        raise ValueError('Expected an image reach polygon with integer pixel coordinates')
+    return tuple(tuple(point) for point in polygon)
+
+
+def save_image(destination, image):
+    with TemporaryDirectory(dir=destination.parent) as staging:
+        temp_path = Path(staging) / destination.name
+        temp_path.write_bytes(image)
+        temp_path.replace(destination)
 
 
 class ImageReceiver(BaseHTTPRequestHandler):
@@ -20,6 +56,12 @@ class ImageReceiver(BaseHTTPRequestHandler):
 
         if self.headers.get_content_type() != "image/jpeg":
             self.send_error(415, "Expected image/jpeg")
+            return
+
+        try:
+            reach_polygon = read_reach_polygon(self.headers.get('X-Reach-Polygon'))
+        except ValueError:
+            self.send_error(400, 'Invalid image reach polygon')
             return
 
         try:
@@ -41,17 +83,40 @@ class ImageReceiver(BaseHTTPRequestHandler):
         capture_id = match.group(1)
         destination = RESULTS_DIR / f"{capture_id}.jpg"
         try:
-            with TemporaryDirectory(dir=RESULTS_DIR) as staging:
-                temp_path = Path(staging) / destination.name
-                temp_path.write_bytes(image)
-                temp_path.replace(destination)
+            if destination.exists():
+                if destination.read_bytes() != image:
+                    self.send_error(409, "Capture ID already has a different image")
+                    return
+            else:
+                save_image(destination, image)
         except OSError:
             self.send_error(500, "Could not save image")
             return
 
-        response = f"{capture_id}\n".encode()
+        try:
+            items = analyze_capture(capture_id, image, reach_polygon)
+        except InvalidImage:
+            self.send_error(422, "Saved image could not be decoded as a JPEG")
+            return
+        except DetectionError as error:
+            self.log_error("Detection failed for %s: %s", capture_id, error)
+            self.send_error(502, "Image saved but trash detection failed")
+            return
+
+        try:
+            save_image(RESULTS_DIR / f"{capture_id}.annotated.jpg", annotate_jpeg(image, items))
+        except OSError:
+            self.send_error(500, "Original image saved but could not save its annotations")
+            return
+
+        detections = [item.model_dump(mode="json") for item in items]
+        response = json.dumps({
+            "capture_id": capture_id,
+            "items": detections,
+            "item": detections[0] if detections else None,
+        }, allow_nan=False).encode()
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(response)))
         self.end_headers()
         self.wfile.write(response)

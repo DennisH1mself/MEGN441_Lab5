@@ -18,6 +18,7 @@ tool_link = 0.117
 # Servo-angle limits for IDs 1 through 5; shoulder protects the screen.
 min_angles = [-120, -90, -120, -120, -120]
 max_angles = [120, 66, 120, 120, 120]
+MAX_WIDE_OPEN_ROLL = 30.0
 
 
 class RangeError(ValueError):
@@ -66,8 +67,10 @@ class IKNode(Node):
         super().__init__('ik_node')
         self.publisher = self.create_publisher(
             JointControl, '/joint_control', 10)
-        self.open_grip = 100
-        self.close_grip = 520
+        # Lower pulses open the jaws farther toward the camera mount.
+        self.open_grip = 350
+        self.wide_open_grip = 100
+        self.close_grip = 649
         self.last_angles = None
         self.last_move_pose = None
         self.cur_grip = self.open_grip
@@ -77,6 +80,10 @@ class IKNode(Node):
 
         self.move_server = ActionServer(
             self, Move, '/move', execute_callback=self.move_callback,
+            goal_callback=self.goal_callback,
+            cancel_callback=self.cancel_callback)
+        self.stow_server = ActionServer(
+            self, Move, '/stow', execute_callback=self.stow_callback,
             goal_callback=self.goal_callback,
             cancel_callback=self.cancel_callback)
         self.pick_server = ActionServer(
@@ -104,6 +111,15 @@ class IKNode(Node):
     def stow(self):
         self.write_joints(inverse_kinematics(self.stow_position), self.cur_grip)
 
+    def opening_for_roll(self, wrist_roll):
+        # A larger roll puts the camera in the path of the wider jaw stroke.
+        return self.wide_open_grip if abs(wrist_roll) <= MAX_WIDE_OPEN_ROLL else self.open_grip
+
+    async def prepare_for_rotation(self, goal_handle, angles):
+        if self.cur_grip == self.wide_open_grip and abs(angles[4]) > MAX_WIDE_OPEN_ROLL:
+            self.send_grip(self.open_grip)
+            await self.pause(goal_handle)
+
     async def pause(self, goal_handle):
         # Two-second wait using ROS, rather than an asyncio event loop.
         future = Future(executor=self.executor)
@@ -121,19 +137,26 @@ class IKNode(Node):
             raise ActionCanceled()
 
     async def move_callback(self, goal_handle):
+        return await self.move_to(goal_handle, goal_handle.request)
+
+    async def stow_callback(self, goal_handle):
+        return await self.move_to(goal_handle, self.stow_position)
+
+    async def move_to(self, goal_handle, target):
         result = Move.Result()
         feedback = Move.Feedback(busy=True)
         try:
             if goal_handle.is_cancel_requested:
                 raise ActionCanceled()
-            angles = inverse_kinematics(goal_handle.request)
+            angles = inverse_kinematics(target)
             feedback.in_range = True
+            await self.prepare_for_rotation(goal_handle, angles)
             self.write_joints(angles, self.cur_grip)
             feedback.status = 'Moving to pose'
             goal_handle.publish_feedback(feedback)
             await self.pause(goal_handle)
 
-            self.last_move_pose = goal_handle.request
+            self.last_move_pose = target
             goal_handle.succeed()
             result.succeeded = True
             feedback.status = 'Move completed'
@@ -173,22 +196,23 @@ class IKNode(Node):
             angles = inverse_kinematics(goal_handle.request)
             stow_angles = inverse_kinematics(self.stow_position)
             feedback.in_range = True
+            opening = self.opening_for_roll(angles[4])
 
-            fully_open = 0
             if from_photo:
                 # A midpoint limits sideways drift during joint interpolation.
                 approach = (self.descent_midpoint(goal_handle.request), angles)
-                self.send_grip(fully_open)
+                self.send_grip(opening)
             else:
                 approach = (angles,)
-                self.write_joints(stow_angles, fully_open)
+                self.write_joints(stow_angles, opening)
+            self.get_logger().info(f'Gripper opening {opening} at wrist roll {angles[4]:.0f}°')
             feedback.status = 'Opening gripper before reaching'
             goal_handle.publish_feedback(feedback)
             await self.pause(goal_handle)
 
             feedback.status = 'Moving to pick position'
             for step_angles in approach:
-                self.write_joints(step_angles, fully_open)
+                self.write_joints(step_angles, opening)
                 goal_handle.publish_feedback(feedback)
                 await self.pause(goal_handle)
 
@@ -225,20 +249,21 @@ class IKNode(Node):
             if goal_handle.is_cancel_requested:
                 raise ActionCanceled()
             angles = inverse_kinematics(goal_handle.request)
-            inverse_kinematics(self.stow_position)
+            stow_angles = inverse_kinematics(self.stow_position)
             feedback.in_range = True
 
+            await self.prepare_for_rotation(goal_handle, angles)
             self.write_joints(angles, self.close_grip)
             feedback.status = 'Moving to place position'
             goal_handle.publish_feedback(feedback)
             await self.pause(goal_handle)
 
-            self.write_joints(angles, self.open_grip)
+            self.write_joints(angles, self.opening_for_roll(angles[4]))
             feedback.status = 'Opening gripper'
             goal_handle.publish_feedback(feedback)
             await self.pause(goal_handle)
 
-            self.stow()
+            self.write_joints(stow_angles, self.open_grip)
             feedback.status = 'Returning to stow position'
             goal_handle.publish_feedback(feedback)
             await self.pause(goal_handle)
@@ -287,6 +312,7 @@ def main(args=None):
         pass
     finally:
         ik_node.move_server.destroy()
+        ik_node.stow_server.destroy()
         ik_node.pick_server.destroy()
         ik_node.pick_from_photo_server.destroy()
         ik_node.place_server.destroy()

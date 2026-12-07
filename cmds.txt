@@ -1,10 +1,13 @@
- - Start the image receiver on the Mac
+ - Install the Mac server dependencies once
+python3 -m pip install -r server/requirements.txt
+
+ - Start the image and Claude server on the Mac
 python3 server/server.py
 
  - Deploy and connect from a second Mac terminal
 ./deploy.sh && ./connect.sh
 
- - Run one cycle on the robot
+ - Sort the pieces detected in one photo
 ros2 launch rosbot_pick_place pick_place_launch.py
 
 - Connections:
