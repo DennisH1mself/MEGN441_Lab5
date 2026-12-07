@@ -1,6 +1,7 @@
 import json
 import re
 from functools import lru_cache
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,12 +17,34 @@ else:
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 MAX_IMAGE_SIZE = 20 * 1024 * 1024
 PORT = 8000
+MAX_SORT_SESSIONS = 4
+MAX_SESSION_FRAMES = 32
+
+
+class SortSessionFull(ValueError):
+    pass
 
 
 @lru_cache(maxsize=1)
 def analyze_capture(capture_id, image, reach_polygon):
     # A retry of the same capture can reuse the latest successful analysis.
     return detect_trash(image, [list(point) for point in reach_polygon] or None)
+
+
+@lru_cache(maxsize=MAX_SORT_SESSIONS)
+def sort_session(session_id):
+    return [], {}
+
+
+def analyze_session_frame(session_id, capture_id, image, reach_polygon):
+    history, captures = sort_session(session_id)
+    capture = capture_id, sha256(image).digest()
+    if capture not in captures:
+        if len(captures) >= MAX_SESSION_FRAMES:
+            raise SortSessionFull("Sort session has reached its frame limit")
+        captures[capture] = detect_trash(
+            image, [list(point) for point in reach_polygon] or None, history=history)
+    return captures[capture]
 
 
 def read_reach_polygon(header):
@@ -56,6 +79,11 @@ class ImageReceiver(BaseHTTPRequestHandler):
 
         if self.headers.get_content_type() != "image/jpeg":
             self.send_error(415, "Expected image/jpeg")
+            return
+
+        session_id = self.headers.get("X-Sort-Session")
+        if session_id is not None and not re.fullmatch(r"[0-9a-f]{32}", session_id):
+            self.send_error(400, "Invalid sort session ID")
             return
 
         try:
@@ -94,7 +122,13 @@ class ImageReceiver(BaseHTTPRequestHandler):
             return
 
         try:
-            items = analyze_capture(capture_id, image, reach_polygon)
+            if session_id is None:
+                items = analyze_capture(capture_id, image, reach_polygon)
+            else:
+                items = analyze_session_frame(session_id, capture_id, image, reach_polygon)
+        except SortSessionFull as error:
+            self.send_error(409, str(error))
+            return
         except InvalidImage:
             self.send_error(422, "Saved image could not be decoded as a JPEG")
             return
@@ -110,11 +144,14 @@ class ImageReceiver(BaseHTTPRequestHandler):
             return
 
         detections = [item.model_dump(mode="json") for item in items]
-        response = json.dumps({
+        payload = {
             "capture_id": capture_id,
             "items": detections,
             "item": detections[0] if detections else None,
-        }, allow_nan=False).encode()
+        }
+        if session_id is not None:
+            payload["session_id"] = session_id
+        response = json.dumps(payload, allow_nan=False).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(response)))

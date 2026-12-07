@@ -22,7 +22,8 @@ def annotate_jpeg(jpeg, items):
     occupied = [(x - radius, y - radius, x + radius, y + radius) for x, y in centers]
 
     for item in items:
-        details = f'Height {item.grasp_height_mm:g} mm  Angle {item.grasp_angle_deg:g}°'
+        details = (f'Height {item.grasp_height_mm:g} mm  Angle {item.grasp_angle_deg:g}°  '
+                   f'Pitch {item.grasp_pitch_deg:g}°')
         status = 'Recyclable' if item.recyclable else 'Non-recyclable'
         bounds = [draw.textbbox((0, 0), line, font=font) for line in (details, status)]
         line_height = max(box[3] for box in bounds) + 2

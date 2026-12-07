@@ -21,8 +21,10 @@ from sensor_msgs.msg import CameraInfo, Image
 
 from rosbot_pick_place.grasp_geometry import (
     MAX_GRASP_HEIGHT,
+    MAX_GRASP_PITCH_DEG,
     MIN_APPROACH_HEIGHT,
     MIN_GRASP_HEIGHT,
+    MIN_GRASP_PITCH_DEG,
     project_grasp,
     reachable_grasp_pixels,
 )
@@ -34,6 +36,8 @@ CAMERA_INFO_TOPIC = '/depth_cam/color/camera_info'
 MAX_GRASP_DIAMETER_MM = 50.0
 MIN_APPROACH_CLEARANCE = 0.05
 MAX_DETECTION_RESPONSE = 65536
+MAX_SORT_ATTEMPTS = 20
+MAX_ATTEMPTS_PER_PIECE = 3
 
 # Arm coordinates: x, y, z in meters, roll and pitch in degrees.
 PHOTO_POSE = (0.18, 0.0, 0.15, 0.0, -90.0)
@@ -74,6 +78,17 @@ def plan_approach(pick, preferred_height):
                      f'{MIN_APPROACH_CLEARANCE * 100:.0f} cm of clearance')
 
 
+def same_pick_area(box, previous):
+    left, top, right, bottom = box
+    old_left, old_top, old_right, old_bottom = previous
+    overlap_width = max(0, min(right, old_right) - max(left, old_left) + 1)
+    overlap_height = max(0, min(bottom, old_bottom) - max(top, old_top) + 1)
+    intersection = overlap_width * overlap_height
+    union = (right - left + 1) * (bottom - top + 1) + (
+        old_right - old_left + 1) * (old_bottom - old_top + 1) - intersection
+    return intersection >= 0.65 * union
+
+
 class PickPlace(Node):
     def __init__(self):
         super().__init__('pick_place')
@@ -93,48 +108,71 @@ class PickPlace(Node):
             'arm nodes and factory servo controller',
         )
         self.next_image()  # Check the camera stream before moving the arm.
-        self.get_logger().info('Moving to the camera pose')
-        self.arm_command('move', photo)
+        session_id = uuid4().hex
+        attempted = []
+        for attempts_completed in range(MAX_SORT_ATTEMPTS + 1):
+            frame, camera_info, items = self.capture_scene(photo, session_id, attempts_completed)
+            if not items:
+                self.get_logger().info(f'No trash detected after {attempts_completed} attempts. Returning to stow.')
+                self.arm_command('stow', Move.Goal())
+                return
+            if attempts_completed == MAX_SORT_ATTEMPTS:
+                self.get_logger().warn(f'Reached the {MAX_SORT_ATTEMPTS}-attempt limit. Returning to stow.')
+                self.arm_command('stow', Move.Goal())
+                return
 
+            for index, item in enumerate(items, start=1):
+                try:
+                    approach, pick, drop = self.plan_pick(frame, photo, camera_info, item)
+                except ValueError as error:
+                    self.get_logger().warn(f'Skipping detection {index} of {len(items)}. {error}')
+                    continue
+                box = item['bbox']
+                previous_index, attempts = next(
+                    ((i, count) for i, (previous, count) in enumerate(attempted)
+                     if same_pick_area(box, previous)),
+                    (None, 0),
+                )
+                if attempts >= MAX_ATTEMPTS_PER_PIECE:
+                    self.get_logger().info(f'Skipping detection {index} after {attempts} attempts')
+                    continue
+
+                attempt = attempts + 1
+                self.get_logger().info(
+                    f'Picking detection {index} from the latest photo, attempt {attempt} of {MAX_ATTEMPTS_PER_PIECE}')
+                self.arm_command('move', approach)
+                self.arm_command('pick_from_photo', pick)
+                side = 'left (recyclable)' if item['recyclable'] else 'right (trash)'
+                self.get_logger().info(f'Dropping to the {side}')
+                self.arm_command('place', drop)
+                if previous_index is None:
+                    attempted.append((box, attempt))
+                else:
+                    attempted[previous_index] = (box, attempt)
+                break
+            else:
+                self.get_logger().info(
+                    f'No reachable grasp with retries left after {attempts_completed} attempts. Returning to stow.')
+                self.arm_command('stow', Move.Goal())
+                return
+
+    def capture_scene(self, photo, session_id, attempts_completed):
+        self.get_logger().info(f'Moving to the camera pose for photo {attempts_completed + 1}')
+        self.arm_command('move', photo)
         try:
             frame = self.next_image()
-            items = self.upload_photo(frame, photo)
+            items = self.upload_photo(frame, photo, session_id)
             if items:
                 self.wait_until(
                     lambda: self.camera_calibration_matches(frame),
                     f'camera calibration matching {frame.width}x{frame.height} photo',
                     timeout=3.0,
                 )
-            camera_info = self.camera_info
+            return frame, self.camera_info, items
         except (OSError, ValueError, RuntimeError):
             self.get_logger().warn('Returning to stow before pickup')
             self.arm_command('stow', Move.Goal())
             raise
-
-        if not items:
-            self.get_logger().info('No trash detected. Returning to stow.')
-            self.arm_command('stow', Move.Goal())
-            return
-
-        completed = 0
-        for index, item in enumerate(items, start=1):
-            try:
-                approach, pick, drop = self.plan_pick(frame, photo, camera_info, item)
-            except ValueError as error:
-                self.get_logger().warn(f'Skipping piece {index} of {len(items)}. {error}')
-                continue
-
-            self.get_logger().info(f'Picking up piece {index} of {len(items)}')
-            self.arm_command('move', approach)
-            self.arm_command('pick_from_photo', pick)
-            side = 'left (recyclable)' if item['recyclable'] else 'right (trash)'
-            self.get_logger().info(f'Dropping piece {index} to the {side}')
-            self.arm_command('place', drop)
-            completed += 1
-
-        if completed == 0:
-            self.arm_command('stow', Move.Goal())
-        self.get_logger().info(f'Finished {completed} of {len(items)} pickups. Arm returned to stow.')
 
     def remember_camera_info(self, info):
         self.camera_info = info
@@ -149,6 +187,7 @@ class PickPlace(Node):
             x, y = item['x'], item['y']
             xmin, ymin, xmax, ymax = item['bbox']
             angle = float(item['grasp_angle_deg'])
+            pitch = float(item['grasp_pitch_deg'])
             diameter = float(item['grasp_diameter_mm'])
             height = float(item['grasp_height_mm'])
             recyclable = item['recyclable']
@@ -159,18 +198,20 @@ class PickPlace(Node):
                 or not (0 <= xmin <= x <= xmax < frame.width
                         and 0 <= ymin <= y <= ymax < frame.height)
                 or type(recyclable) is not bool
-                or not all(isfinite(value) for value in (angle, diameter, height))
+                or not all(isfinite(value) for value in (angle, pitch, diameter, height))
+                or not MIN_GRASP_PITCH_DEG <= pitch <= MAX_GRASP_PITCH_DEG
                 or diameter <= 0 or not 0 <= height / 1000 <= MAX_GRASP_HEIGHT):
             raise ValueError('The detection has an invalid grasp point or dimensions')
         if diameter > MAX_GRASP_DIAMETER_MM:
             raise ValueError(f'The grasp is too wide for the gripper ({diameter:.0f} mm)')
 
         pick = project_grasp(
-            camera_info, photo, x, y, angle, max(MIN_GRASP_HEIGHT, height / 1000))
+            camera_info, photo, x, y, angle, max(MIN_GRASP_HEIGHT, height / 1000),
+            grasp_pitch_deg=pitch)
         approach = plan_approach(pick, photo.z)
         drop = checked_goal('Drop', LEFT_DROP_POSE if recyclable else RIGHT_DROP_POSE)
         self.get_logger().info(
-            f'Grasping {label}, width {diameter:.0f} mm, wrist roll {pick.roll:.1f}°, '
+            f'Grasping {label}, width {diameter:.0f} mm, wrist roll {pick.roll:.1f}°, pitch {pitch:.1f}° down, '
             f'approach height {approach.z * 100:.1f} cm')
         return approach, pick, drop
 
@@ -217,7 +258,7 @@ class PickPlace(Node):
         finally:
             self.destroy_subscription(subscription)
 
-    def upload_photo(self, frame, photo):
+    def upload_photo(self, frame, photo, session_id):
         image = self.bridge.imgmsg_to_cv2(frame, desired_encoding='bgr8')
         encoded, jpeg = cv2.imencode('.jpg', image)
         if not encoded:
@@ -229,7 +270,7 @@ class PickPlace(Node):
         pending = pending_dir / f'{capture_id}.jpg'
         pending.write_bytes(data)
 
-        headers = {'Content-Type': 'image/jpeg'}
+        headers = {'Content-Type': 'image/jpeg', 'X-Sort-Session': session_id}
         if self.camera_calibration_matches(frame):
             try:
                 polygon = reachable_grasp_pixels(self.camera_info, photo)
@@ -246,10 +287,13 @@ class PickPlace(Node):
                 if response.status != HTTPStatus.OK or len(body) > MAX_DETECTION_RESPONSE:
                     raise ValueError('Unexpected detection response from the computer')
             result = json.loads(body)
-            if (not isinstance(result, dict) or result.get('capture_id') != capture_id
-                    or not isinstance(result.get('items'), list)
+            if not isinstance(result, dict) or result.get('capture_id') != capture_id:
+                raise ValueError('The Mac response did not match this capture')
+            if result.get('session_id') != session_id:
+                raise ValueError('The Mac server did not confirm the sort session. Restart the updated Mac server.')
+            if (not isinstance(result.get('items'), list)
                     or not all(isinstance(item, dict) for item in result['items'])):
-                raise ValueError('Unexpected detection response from the computer')
+                raise ValueError('The Mac server did not return the detection list')
         except (OSError, HTTPException, ValueError) as error:
             raise RuntimeError(f'Image analysis failed. Original photo saved at {pending}: {error}') from error
         pending.unlink()

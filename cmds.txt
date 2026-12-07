@@ -7,7 +7,7 @@ python3 server/server.py
  - Deploy and connect from a second Mac terminal
 ./deploy.sh && ./connect.sh
 
- - Sort the pieces detected in one photo
+ - Sort trash with a fresh photo after each drop
 ros2 launch rosbot_pick_place pick_place_launch.py
 
 - Connections:

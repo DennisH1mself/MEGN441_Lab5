@@ -2,7 +2,7 @@ from math import acos, atan2, cos, degrees, isfinite, radians, sin, sqrt
 
 import cv2
 import numpy as np
-from rosbot_arm.ik_node import l0, l1, l2, l3, tool_link
+from rosbot_arm.ik_node import inverse_kinematics, l0, l1, l2, l3, tool_link
 from rosbot_msgs.action import Move
 
 
@@ -10,6 +10,8 @@ MIN_GRASP_HEIGHT = 0.025
 MAX_GRASP_HEIGHT = 0.12
 MIN_GRASP_X = 0.17
 MIN_APPROACH_HEIGHT = 0.08
+MIN_GRASP_PITCH_DEG = 80.0
+MAX_GRASP_PITCH_DEG = 90.0
 REACH_HINT_MARGIN = 0.005
 
 # JetRover depth_camera.urdf.xacro mount measured from link4, in meters.
@@ -76,7 +78,8 @@ def reachable_grasp_pixels(camera_info, photo_pose) -> list[list[int]]:
     return polygon if len(polygon) >= 3 else []
 
 
-def project_grasp(camera_info, photo_pose, center_x, center_y, angle_deg, height_m):
+def project_grasp(camera_info, photo_pose, center_x, center_y, angle_deg, height_m,
+                  grasp_pitch_deg=MAX_GRASP_PITCH_DEG):
     """Map a raw color pixel and across-jaws angle to the arm's pickup plane."""
     measurements = (center_x, center_y, angle_deg, height_m)
     if not all(isfinite(value) for value in measurements):
@@ -85,6 +88,8 @@ def project_grasp(camera_info, photo_pose, center_x, center_y, angle_deg, height
         raise ValueError('Grasp center is outside the camera image')
     if not MIN_GRASP_HEIGHT <= height_m <= MAX_GRASP_HEIGHT:
         raise ValueError('Grasp height is outside the configured pickup range')
+    if not MIN_GRASP_PITCH_DEG <= grasp_pitch_deg <= MAX_GRASP_PITCH_DEG:
+        raise ValueError('Grasp pitch must be between 80 and 90 degrees downward')
     intrinsics, distortion = _camera_calibration(camera_info)
 
     image_angle = radians(angle_deg % 180.0)
@@ -109,7 +114,11 @@ def project_grasp(camera_info, photo_pose, center_x, center_y, angle_deg, height
     if x < MIN_GRASP_X:
         raise ValueError('Grasp is too close to the robot body')
 
-    # With the tool down, roll zero places the jaw axis 90 degrees from the target yaw.
-    roll = degrees(atan2(y, x) - atan2(jaw_y, jaw_x)) + 90.0
+    # At roll zero the jaws point left. Gripper tilt foreshortens the
+    # forward component of the jaw axis in the horizontal pickup plane.
+    heading = atan2(jaw_y, jaw_x) - atan2(y, x)
+    roll = degrees(atan2(cos(heading) / sin(radians(grasp_pitch_deg)), sin(heading)))
     roll = (roll + 90.0) % 180.0 - 90.0
-    return Move.Goal(x=float(x), y=float(y), z=height_m, roll=roll, pitch=-90.0)
+    goal = Move.Goal(x=float(x), y=float(y), z=height_m, roll=roll, pitch=-float(grasp_pitch_deg))
+    inverse_kinematics(goal)
+    return goal
