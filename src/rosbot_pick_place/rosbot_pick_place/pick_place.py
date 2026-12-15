@@ -39,8 +39,8 @@ MAX_ATTEMPTS_PER_PIECE = 3
 
 # Arm coordinates: x, y, z in meters, roll and pitch in degrees.
 PHOTO_POSE = (0.18, 0.0, 0.15, 0.0, -90.0)
-LEFT_DROP_POSE = (0.0, 0.15, 0.18, 0.0, -90.0)
-RIGHT_DROP_POSE = (0.0, -0.15, 0.18, 0.0, -90.0)
+LEFT_DROP_POSE = (0.0, 0.15, 0.23, 0.0, -90.0)
+RIGHT_DROP_POSE = (0.0, -0.15, 0.23, 0.0, -90.0)
 
 
 def checked_goal(name, pose):
