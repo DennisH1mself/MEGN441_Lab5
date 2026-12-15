@@ -1,3 +1,4 @@
 .env
 results/
 results_old/
+.venv/
