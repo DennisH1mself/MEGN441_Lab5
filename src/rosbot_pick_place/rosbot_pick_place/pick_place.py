@@ -23,7 +23,6 @@ from rosbot_pick_place.grasp_geometry import (
     MAX_GRASP_HEIGHT,
     MAX_GRASP_PITCH_DEG,
     MIN_APPROACH_HEIGHT,
-    MIN_GRASP_HEIGHT,
     MIN_GRASP_PITCH_DEG,
     project_grasp,
     reachable_grasp_pixels,
@@ -33,7 +32,6 @@ from rosbot_pick_place.grasp_geometry import (
 MAC_IP = '192.168.55.100'
 IMAGE_TOPIC = '/depth_cam/color/image_raw'
 CAMERA_INFO_TOPIC = '/depth_cam/color/camera_info'
-MAX_GRASP_DIAMETER_MM = 50.0
 MIN_APPROACH_CLEARANCE = 0.05
 MAX_DETECTION_RESPONSE = 65536
 MAX_SORT_ATTEMPTS = 20
@@ -202,17 +200,13 @@ class PickPlace(Node):
                 or not MIN_GRASP_PITCH_DEG <= pitch <= MAX_GRASP_PITCH_DEG
                 or diameter <= 0 or not 0 <= height / 1000 <= MAX_GRASP_HEIGHT):
             raise ValueError('The detection has an invalid grasp point or dimensions')
-        if diameter > MAX_GRASP_DIAMETER_MM:
-            raise ValueError(f'The grasp is too wide for the gripper ({diameter:.0f} mm)')
-
         pick = project_grasp(
-            camera_info, photo, x, y, angle, max(MIN_GRASP_HEIGHT, height / 1000),
-            grasp_pitch_deg=pitch)
+            camera_info, photo, x, y, angle, height / 1000, grasp_pitch_deg=pitch)
         approach = plan_approach(pick, photo.z)
         drop = checked_goal('Drop', LEFT_DROP_POSE if recyclable else RIGHT_DROP_POSE)
         self.get_logger().info(
-            f'Grasping {label}, width {diameter:.0f} mm, wrist roll {pick.roll:.1f}°, pitch {pitch:.1f}° down, '
-            f'approach height {approach.z * 100:.1f} cm')
+            f'Grasping {label}, estimated width {diameter:.0f} mm, wrist roll {pick.roll:.1f}°, pitch {pitch:.1f}° down, '
+            f'jaw height {pick.z * 1000:.0f} mm, approach height {approach.z * 100:.1f} cm')
         return approach, pick, drop
 
     def wait_until(self, ready, description, timeout=15.0):

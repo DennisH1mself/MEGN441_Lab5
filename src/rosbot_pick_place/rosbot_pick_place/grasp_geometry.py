@@ -6,7 +6,7 @@ from rosbot_arm.ik_node import inverse_kinematics, l0, l1, l2, l3, tool_link
 from rosbot_msgs.action import Move
 
 
-MIN_GRASP_HEIGHT = 0.025
+MIN_GRASP_HEIGHT = 0.010
 MAX_GRASP_HEIGHT = 0.12
 MIN_GRASP_X = 0.17
 MIN_APPROACH_HEIGHT = 0.08
@@ -80,7 +80,7 @@ def reachable_grasp_pixels(camera_info, photo_pose) -> list[list[int]]:
 
 def project_grasp(camera_info, photo_pose, center_x, center_y, angle_deg, height_m,
                   grasp_pitch_deg=MAX_GRASP_PITCH_DEG):
-    """Map a raw color pixel and across-jaws angle to the arm's pickup plane."""
+    """Project the selected grasp point at its commanded jaw height."""
     measurements = (center_x, center_y, angle_deg, height_m)
     if not all(isfinite(value) for value in measurements):
         raise ValueError('Grasp coordinates, angle and height must be finite')

@@ -68,8 +68,8 @@ class IKNode(Node):
         self.publisher = self.create_publisher(
             JointControl, '/joint_control', 10)
         # Lower pulses open the jaws farther toward the camera mount.
-        self.open_grip = 350
-        self.wide_open_grip = 100
+        self.open_grip = 80
+        self.wide_open_grip = 80
         self.close_grip = 649
         self.last_angles = None
         self.last_move_pose = None

@@ -28,8 +28,8 @@ class TrashItem(BaseModel):
 
     label: str = Field(description="Short object name, such as plastic bottle.")
     x: int = Field(description=(
-        "Grasp point column in pixels from image left. Prefer a reachable point near "
-        "the middle of the visible material."
+        "Grasp point column in pixels from image left, at a stable, narrow, reachable section. "
+        "For a tapered cup, choose the body just inward from the narrow closed base."
     ))
     y: int = Field(description=(
         "Grasp point row in pixels from image top, at the same point on the visible material."
@@ -42,14 +42,18 @@ class TrashItem(BaseModel):
         "Direction across the jaws at the grasp point, clockwise from image +x toward "
         "image +y in degrees, from 0 up to 180. 0 is horizontal and 90 is vertical. "
         "Angles that differ by 180 degrees describe the same jaw axis. "
-        "Align the closing direction across the local width at the selected grasp point."
+        "Align the closing direction across the local width at the selected grasp point. "
+        "For a cup, align the jaws across its short axis."
     ))
     grasp_pitch_deg: float = Field(ge=80, le=90, description=(
         "Downward tool pitch in degrees from horizontal. 90 points straight down. "
         "Prefer 90 unless a slight tilt helps clear the object. Valid range: 80 to 90."
     ))
     grasp_diameter_mm: float = Field(description="Estimated object width across the jaws, in millimeters.")
-    grasp_height_mm: float = Field(description="Estimated gripper tip height above the actual floor at the grasp, in millimeters.")
+    grasp_height_mm: float = Field(description=(
+        "Commanded jaw-tip height above the floor when closing the gripper, in millimeters. "
+        "Use a low enough height to wrap both jaws around the object, within 10 to 120 mm."
+    ))
 
 
 class TrashDetection(BaseModel):
@@ -127,22 +131,26 @@ def detect_trash(jpeg: bytes, reach_polygon: list[list[int]] | None = None, *,
             "Trace the full visible outline and give that entire piece one box, one grasp, and "
             "one recycling status. Split touching or overlapping items only when you can see "
             "evidence of separate physical pieces. Exclude fixtures, the robot, "
-            "and signs or markings on the floor. Prefer a reachable grasp in the central third "
-            "along the object's longest axis. Place the point on visible material with margin "
-            "from the edges and tips. If the middle is empty, blocked, or too wide, choose the "
-            "closest-to-middle reachable spot on the material where the jaws can fit. "
+            "and signs or markings on the floor. Pick a stable, narrow, reachable section with "
+            "enough visible material for both jaws. For a tapered cup lying on its side, locate "
+            "the narrow closed base opposite the wide drinking rim. Target the cup body a little "
+            "inward from that base edge and align the jaws across the short axis. Choose a low jaw-tip "
+            "height around the cup's centerline or slightly below it, so the open jaws surround its "
+            "sidewalls when they close. For thin, "
+            "crumpled trash, a raised fold or ridge is a useful target when it offers a stable pinch. "
+            "Grasp stability takes priority over height. For flat pieces, choose a reachable "
+            "pinchable spot near the middle of the visible material. "
             "Prefer a straight-down pickup at 90 degrees; "
             "choose a downward pitch between 80 and 90 degrees if a slight tilt helps. "
             "The approach may lower from 150 mm to 80 mm above the floor, with at least "
             "50 mm of clearance above the grasp. Choose grasps at least 170 mm forward of "
             "the arm pivot. Radial reach is about 256 mm at a 100 mm approach height, and "
-            "less at higher approaches. The jaws open up to about 50 mm. Report the jaw axis "
-            "in image degrees from 0 up "
+            "less at higher approaches. Estimate the local width as guidance and prefer a "
+            "narrow grip with room for both jaws. Report the jaw axis in image degrees from 0 up "
             "to 180, where 180 and 0 are equivalent. The robot converts it to an equivalent "
             "wrist roll within -90 to +90 degrees, inside the hardware's -120 to +120 degree "
-            "wrist limits. Estimate the actual object width and grasp height above the floor. "
-            "The robot keeps the gripper tip at least 25 mm above the floor and rejects grasps "
-            "above 120 mm. "
+            "wrist limits. Estimate the local width. Give the actual jaw-tip height above the floor "
+            "where the jaws should close, within 10 to 120 mm. The robot uses this value directly. "
             f"{reach_guidance}"
             "List all trash visible now, putting reachable grasps first and then sorting by "
             "distance to image center within each group. Return an empty list only when no "

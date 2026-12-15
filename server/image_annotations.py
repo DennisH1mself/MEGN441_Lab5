@@ -25,10 +25,12 @@ def annotate_jpeg(jpeg, items):
         details = (f'Height {item.grasp_height_mm:g} mm  Angle {item.grasp_angle_deg:g}°  '
                    f'Pitch {item.grasp_pitch_deg:g}°')
         status = 'Recyclable' if item.recyclable else 'Non-recyclable'
-        bounds = [draw.textbbox((0, 0), line, font=font) for line in (details, status)]
+        name = ' '.join(item.label.split())
+        lines = ((name, ORANGE), (details, ORANGE), (status, BLUE))
+        bounds = [draw.textbbox((0, 0), line, font=font) for line, _ in lines]
         line_height = max(box[3] for box in bounds) + 2
         width = max(box[2] for box in bounds) + 2 * padding
-        height = 2 * line_height + 2 * padding
+        height = len(lines) * line_height + 2 * padding
         x, y = item.x, item.y
         positions = (
             (x + gap, y - height // 2),
@@ -49,8 +51,9 @@ def annotate_jpeg(jpeg, items):
         draw.line(((x, y), anchor), fill=ORANGE, width=2)
         draw.rectangle((left, top, right, bottom), fill=(20, 23, 28))
         text_x, text_y = left + padding, top + padding
-        draw.text((text_x, text_y), details, font=font, fill=ORANGE)
-        draw.text((text_x, text_y + line_height), status, font=font, fill=BLUE)
+        for line, color in lines:
+            draw.text((text_x, text_y), line, font=font, fill=color)
+            text_y += line_height
 
     for x, y in centers:
         draw.ellipse((x - radius, y - radius, x + radius, y + radius),
